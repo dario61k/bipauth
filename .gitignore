@@ -1,1 +1,5 @@
 bipauth.db
+client/bipauth-client
+client/bipauth-client.exe
+server/bipauth-server
+server/bipauth-server.exe

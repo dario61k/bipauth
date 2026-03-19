@@ -19,10 +19,10 @@ import (
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/ecdsa"
 	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/chaincfg"
 	"golang.org/x/crypto/pbkdf2"
-	 "github.com/btcsuite/btcd/btcec/v2/ecdsa"
 )
 
 var (
@@ -111,6 +111,24 @@ func BitsToInt(bits []byte) int {
 		result |= int(b)
 	}
 	return result
+}
+
+func bitsStringToBytes(s string) ([]byte, error) {
+	if len(s)%8 != 0 {
+		return nil, fmt.Errorf("bits length must be multiple of 8")
+	}
+	result := make([]byte, len(s)/8)
+	for i := 0; i < len(result); i++ {
+		var b byte
+		for j := 0; j < 8; j++ {
+			b <<= 1
+			if s[i*8+j] == '1' {
+				b |= 1
+			}
+		}
+		result[i] = b
+	}
+	return result, nil
 }
 
 func deriveKeysFromMnemonic(mnemonic string) (privKey *btcec.PrivateKey, pubKeyHex, address string) {
@@ -230,11 +248,48 @@ func login() {
 	ch_loader <- struct{}{}
 	go loader("Logging in user")
 
+	mnemonicA := strings.Split(mnemonic, " ")
+	wordIndex := make([]uint16, 0, 12)
+	for _, m := range mnemonicA {
+		wordIndex = append(wordIndex, WORD_MAP[m])
+	}
+
+	var bits string
+	for _, wi := range wordIndex {
+		bits += fmt.Sprintf("%011b", wi)
+	}
+
+	entropyBits := bits[:128]
+	checksumBits := bits[128:]
+
+	entropyBytes, err := bitsStringToBytes(entropyBits)
+	if err != nil {
+		<-ch_loader
+		fmt.Print("\r\033[2K")
+		fmt.Println("invalida mnemonic")
+		fmt.Println("Press Enter to continue...")
+		fmt.Scanln()
+		return
+	}
+
+	hash := sha256.Sum256(entropyBytes)
+
+	expectedChecksum := fmt.Sprintf("%04b", hash[0]>>4)
+
+	if checksumBits != expectedChecksum {
+		<-ch_loader
+		fmt.Print("\r\033[2K")
+		fmt.Println("invalida mnemonic")
+		fmt.Println("Press Enter to continue...")
+		fmt.Scanln()
+		return
+	}
+
 	privKey, pubKeyHex, address := deriveKeysFromMnemonic(mnemonic)
 
 	PRIVATE_KEY = hex.EncodeToString(privKey.Serialize())
-	PUBLIC_KEY  = pubKeyHex
-	DIRECTION   = address
+	PUBLIC_KEY = pubKeyHex
+	DIRECTION = address
 
 	body, _ := json.Marshal(map[string]string{"address": DIRECTION})
 	resp, err := http.Post(SERVER+"/login", "application/json", bytes.NewReader(body))

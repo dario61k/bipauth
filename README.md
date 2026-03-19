@@ -35,6 +35,7 @@ The server never sees your private key or your phrase. It only ever sees your pu
 - **No password database** — the server stores usernames and public addresses, not password hashes. A database leak exposes nothing useful.
 - **Portable identity** — your 12 words work on any machine. No account recovery flow needed.
 - **Replay protection** — the challenge is random and expires in 2 minutes, so intercepted signatures can't be reused.
+- **Mnemonic validation** — before attempting login, the client verifies the checksum embedded in the 12-word phrase, rejecting invalid or mistyped mnemonics early.
 
 ---
 
@@ -123,7 +124,7 @@ Header: `Authorization: Bearer <token>`
 
 Returns:
 ```json
-{ "username": "alice", "address": "1A2b3C..." }
+{ "username": "dario", "address": "1A2b3C..." }
 ```
 
 ---
@@ -137,6 +138,7 @@ For those interested in what's happening under the hood:
 | Entropy | 16 random bytes from `crypto/rand` |
 | Checksum | First 4 bits of `SHA256(entropy)` |
 | Mnemonic | 132 bits split into 12 groups of 11 → BIP39 word index |
+| Validation | On login, checksum is recomputed and verified before any network request |
 | Seed | `PBKDF2(mnemonic, "mnemonic", 2048 iter, SHA512)` → 64 bytes |
 | Master key | `HMAC-SHA512(seed, "Bitcoin seed")` → first 32 bytes = private key |
 | Public key | secp256k1 point multiplication |
@@ -150,12 +152,9 @@ For those interested in what's happening under the hood:
 This is a learning/demo project. For real use:
 
 - Use HTTPS — tokens and challenges travel in cleartext over plain HTTP.
-- Add mnemonic checksum validation before attempting login.
 - Add a background goroutine to clean up expired challenges.
-
 - Consider signed JWTs or stronger token lifecycle management.
 
 ---
-
 
 Built for educational purposes: cryptographic identity meets challenge-response authentication in a compact Go codebase.
