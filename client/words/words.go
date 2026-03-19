@@ -10,6 +10,7 @@ func GetWordList() (map[string]uint16, []string, error) {
 	wordMap := make(map[string]uint16)
 	for i, word := range words {
 		word = strings.TrimSpace(word)
+		words[i] = word
 		if word == "" {
 			return nil, nil, fmt.Errorf("empty word at index %d", i)
 		}

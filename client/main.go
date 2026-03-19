@@ -1,41 +1,44 @@
-/*
-@author: Dario61K
-@description:
-
-@features:
-	- SignUp
-	- Login
-	- Get User Info
-*/
-
 package main
 
 import (
 	"bipauth_client/words"
 	"bufio"
+	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcutil"
+	"github.com/btcsuite/btcd/chaincfg"
+	"golang.org/x/crypto/pbkdf2"
+	 "github.com/btcsuite/btcd/btcec/v2/ecdsa"
 )
 
 var (
 	WORD_MAP  map[string]uint16
 	WORD_LIST []string
 
-	PRIVATE_KEY string
-	PUBLIC_KEY  string
-	DIRECTION   string
-
+	PRIVATE_KEY  string
+	PUBLIC_KEY   string
+	DIRECTION    string
 	ACCESS_TOKEN string
 
 	reader    = bufio.NewReader(os.Stdin)
 	ch_loader = make(chan struct{}, 1)
 )
+
+const SERVER = "http://localhost:8080"
 
 func main() {
 	loadWordList()
@@ -68,7 +71,6 @@ func main() {
 			fmt.Println("Invalid option, please try again.")
 		}
 	}
-
 }
 
 func loadWordList() {
@@ -102,52 +104,48 @@ func loader(message string) {
 	}
 }
 
+func BitsToInt(bits []byte) int {
+	var result int
+	for _, b := range bits {
+		result <<= 1
+		result |= int(b)
+	}
+	return result
+}
+
+func deriveKeysFromMnemonic(mnemonic string) (privKey *btcec.PrivateKey, pubKeyHex, address string) {
+	seed := pbkdf2.Key([]byte(mnemonic), []byte("mnemonic"), 2048, 64, sha512.New)
+
+	mac := hmac.New(sha512.New, []byte("Bitcoin seed"))
+	mac.Write(seed)
+	result := mac.Sum(nil)
+
+	privKey, _ = btcec.PrivKeyFromBytes(result[:32])
+	addr, _ := btcutil.NewAddressPubKeyHash(
+		btcutil.Hash160(privKey.PubKey().SerializeCompressed()),
+		&chaincfg.MainNetParams,
+	)
+
+	pubKeyHex = hex.EncodeToString(privKey.PubKey().SerializeCompressed())
+	address = addr.EncodeAddress()
+	return
+}
+
 func signUp() {
-
 	fmt.Print("\033[H\033[2J")
-
 	fmt.Println("=====================================")
 	fmt.Println("              Sign Up")
 	fmt.Println("=====================================")
 
-	var username, password, confirmPassword string
-
 	fmt.Print("Enter username: ")
-
-	username = readLine()
-
-	for {
-		fmt.Print("Enter password: ")
-		password = readLine()
-		fmt.Print("Confirm password: ")
-		confirmPassword = readLine()
-		/* 		if len(password) < 8 {
-			fmt.Println("Password must be at least 8 characters. Try again? (y/n)")
-			retry := readLine()
-			if retry != "y" && retry != "Y" {
-				return
-			} else {
-				continue
-			}
-		} */
-		if password != confirmPassword {
-			fmt.Println("Passwords do not match. Try again? (y/n)")
-			retry := readLine()
-			if retry != "y" && retry != "Y" {
-				return
-			}
-		} else {
-			break
-		}
-
-	}
+	username := readLine()
 
 	ch_loader <- struct{}{}
-
 	go loader(fmt.Sprintf("Signing up user %s", username))
 
 	entropyBytes := make([]byte, 16)
 	rand.Read(entropyBytes)
+
 	entropyBits := make([]byte, 0, 128)
 	for _, b := range entropyBytes {
 		for i := 7; i >= 0; i-- {
@@ -156,32 +154,55 @@ func signUp() {
 		}
 	}
 
-	hash := sha256.Sum256(entropyBits)
-
+	hash := sha256.Sum256(entropyBytes)
 	checksumBits := make([]byte, 4)
 	for i := range 4 {
 		checksumBits[i] = (hash[0] >> (7 - i)) & 1
 	}
 
 	entro_check := append(entropyBits, checksumBits...)
+	var mnemonic []string
+	for i := 0; i < len(entro_check); i += 11 {
+		block := entro_check[i : i+11]
+		mnemonic = append(mnemonic, WORD_LIST[BitsToInt(block)])
+	}
 
-	//var mnemonic []byte
+	mnemonicStr := strings.Join(mnemonic, " ")
+	_, _, address := deriveKeysFromMnemonic(mnemonicStr)
 
-for i := 0; i < len(entro_check); i += 11 {
-	end := min(i + 11, len(entro_check))
-	block := entro_check[i:end]
-	fmt.Println(block)
-}
+	body, _ := json.Marshal(map[string]string{
+		"username": username,
+		"address":  address,
+	})
+	resp, err := http.Post(SERVER+"/signup", "application/json", bytes.NewReader(body))
 
 	<-ch_loader
 	fmt.Print("\r\033[2K")
 
-	fmt.Println(entro_check)
+	if err != nil {
+		fmt.Println("\nError connecting to server:", err)
+		fmt.Println("Press Enter to continue...")
+		fmt.Scanln()
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusCreated {
+		var errResp map[string]string
+		json.NewDecoder(resp.Body).Decode(&errResp)
+		fmt.Println("\nServer error:", errResp["error"])
+		fmt.Println("Press Enter to continue...")
+		fmt.Scanln()
+		return
+	}
 
 	fmt.Printf("\nUser %s signed up successfully!\n", username)
-	fmt.Println("Press Enter to continue...")
+	fmt.Println("\nThese are the words you need to access your account. Make sure to save them before continuing. Losing them is equivalent to losing access to your account.")
+	fmt.Println("\n==========================================================================================================================")
+	fmt.Println(mnemonicStr)
+	fmt.Println("==========================================================================================================================")
+	fmt.Println("\nPress Enter to continue...")
 	fmt.Scanln()
-
 }
 
 func login() {
@@ -190,7 +211,7 @@ func login() {
 	fmt.Println("              Login")
 	fmt.Println("=====================================")
 
-	var mnemonic, password string
+	var mnemonic string
 	for {
 		fmt.Print("Enter mnemonic: ")
 		mnemonic = readLine()
@@ -206,24 +227,82 @@ func login() {
 		}
 	}
 
-	fmt.Println(password)
-
-	fmt.Print("Enter password: ")
-	password = readLine()
-
 	ch_loader <- struct{}{}
-
 	go loader("Logging in user")
 
-	time.Sleep(3 * time.Second)
+	privKey, pubKeyHex, address := deriveKeysFromMnemonic(mnemonic)
+
+	PRIVATE_KEY = hex.EncodeToString(privKey.Serialize())
+	PUBLIC_KEY  = pubKeyHex
+	DIRECTION   = address
+
+	body, _ := json.Marshal(map[string]string{"address": DIRECTION})
+	resp, err := http.Post(SERVER+"/login", "application/json", bytes.NewReader(body))
+	if err != nil {
+		<-ch_loader
+		fmt.Print("\r\033[2K")
+		fmt.Println("\nError connecting to server:", err)
+		fmt.Println("Press Enter to continue...")
+		fmt.Scanln()
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		<-ch_loader
+		fmt.Print("\r\033[2K")
+		var errResp map[string]string
+		json.NewDecoder(resp.Body).Decode(&errResp)
+		fmt.Println("\nServer error:", errResp["error"])
+		fmt.Println("Press Enter to continue...")
+		fmt.Scanln()
+		return
+	}
+
+	var challengeResp map[string]string
+	json.NewDecoder(resp.Body).Decode(&challengeResp)
+	challenge := challengeResp["challenge"]
+
+	challengeHash := sha256.Sum256([]byte(challenge))
+	sig := ecdsa.Sign(privKey, challengeHash[:])
+
+	body2, _ := json.Marshal(map[string]string{
+		"address":    DIRECTION,
+		"public_key": PUBLIC_KEY,
+		"signature":  hex.EncodeToString(sig.Serialize()),
+	})
+	resp2, err := http.Post(SERVER+"/login2", "application/json", bytes.NewReader(body2))
+	if err != nil {
+		<-ch_loader
+		fmt.Print("\r\033[2K")
+		fmt.Println("\nError connecting to server:", err)
+		fmt.Println("Press Enter to continue...")
+		fmt.Scanln()
+		return
+	}
+	defer resp2.Body.Close()
 
 	<-ch_loader
+
 	fmt.Print("\r\033[2K")
 
+	if resp2.StatusCode != http.StatusOK {
+		var errResp map[string]string
+		json.NewDecoder(resp2.Body).Decode(&errResp)
+		fmt.Println("\nLogin failed:", errResp["error"])
+		fmt.Println("Press Enter to continue...")
+		fmt.Scanln()
+		return
+	}
+
+	var tokenResp map[string]string
+	json.NewDecoder(resp2.Body).Decode(&tokenResp)
+	ACCESS_TOKEN = tokenResp["token"]
+
 	fmt.Printf("\nUser logged in successfully!\n")
+	fmt.Printf("Address: %s\n", DIRECTION)
 	fmt.Println("Press Enter to continue...")
 	fmt.Scanln()
-
 }
 
 func getUserInfo() {
@@ -236,7 +315,35 @@ func getUserInfo() {
 		return
 	}
 
+	req, _ := http.NewRequest(http.MethodGet, SERVER+"/me", nil)
+	req.Header.Set("Authorization", "Bearer "+ACCESS_TOKEN)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		fmt.Println("Error connecting to server:", err)
+		fmt.Println("Press Enter to continue...")
+		fmt.Scanln()
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		var errResp map[string]string
+		json.NewDecoder(resp.Body).Decode(&errResp)
+		fmt.Println("Error:", errResp["error"])
+		fmt.Println("Press Enter to continue...")
+		fmt.Scanln()
+		return
+	}
+
+	var info map[string]string
+	json.NewDecoder(resp.Body).Decode(&info)
+
 	fmt.Println("=====================================")
 	fmt.Println("           User Information")
 	fmt.Println("=====================================")
+	fmt.Printf("Username: %s\n", info["username"])
+	fmt.Printf("Address:  %s\n", info["address"])
+	fmt.Println("\nPress Enter to continue...")
+	fmt.Scanln()
 }
